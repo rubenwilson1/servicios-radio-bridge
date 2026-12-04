@@ -1,0 +1,50 @@
+name: Build Windows Bridge
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/workflows/bridge.yml
+      - name: Install dependencies
+        run: python -m pip install PySide6 cryptography pywin32 pyinstaller
+      - name: Validate bridge modules
+        run: |
+          python -m compileall -q remote_bridge.py remote_bridge_service.py remote_bridge_setup.py remote_bridge_admin.py remote_bridge_credentials.py remote_identity.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import remote_bridge, remote_bridge_service, remote_bridge_credentials, remote_identity"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build executables
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --name BridgeService --hidden-import win32timezone --hidden-import servicemanager remote_bridge_service.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --uac-admin --name BridgeAdmin remote_bridge_admin.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --clean --onedir --name BridgeProvision remote_bridge_setup.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch bundled ACME client
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod https://api.github.com/repos/go-acme/lego/releases/latest
+          $asset = $release.assets | Where-Object { $_.name.EndsWith('windows_amd64.zip') } | Select-Object -First 1
+          if (-not $asset) { throw 'Lego Windows AMD64 archive not found' }
+          Invoke-WebRequest $asset.browser_download_url -OutFile lego.zip
+          Expand-Archive lego.zip -DestinationPath dist/lego -Force
+          & dist/lego/lego.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" bridge_installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioBridge-Setup
+          path: installer-output/ServiciosRadioBridge-Setup.exe
+          if-no-files-found: error

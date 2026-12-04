@@ -1,0 +1,29 @@
+name: Publicar instalador existente
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verificar token
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN" || { echo "::error::UPDATE_TOKEN no disponible"; exit 1; }
+          gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '15350847789'
+          run-id: '46361720807'
+          github-token: ${{ github.token }}
+          path: setup
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          file=$(find setup -type f -name '*.exe' -print -quit)
+          test -n "$file"
+          gh release create v1.70.116-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.116-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.116." --prerelease --latest=false

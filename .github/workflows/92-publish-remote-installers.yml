@@ -1,0 +1,33 @@
+name: Publicar instaladores remotos
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Descargar instaladores existentes
+        run: |
+          set -euo pipefail
+          mkdir installers
+          gh run download 46341315871 -n ServiciosRadioBroadcaster-Setup -D installers
+          gh run download 46341348483 -n ServiciosRadioBroadcaster-macOS-x86_64 -D installers
+          gh run download 46341348483 -n ServiciosRadioBroadcaster-macOS-arm64 -D installers
+          gh run download 46330226122 -n ServiciosRadioBridge-Setup -D installers
+          test -s installers/ServiciosRadioBroadcaster_Setup.exe
+          test -s installers/ServiciosRadioBridge-Setup.exe
+          test -s installers/ServiciosRadioBroadcaster-macOS-x86_64.dmg
+          test -s installers/ServiciosRadioBroadcaster-macOS-arm64.dmg
+      - name: Publicar version experimental
+        run: |
+          set -euo pipefail
+          TAG=v1.70-remote-users-dev-20261130
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target main --prerelease --latest=false --title "Servicios Radio Broadcaster - Desarrollo" --notes "Usuarios individuales y puertos por perfil. Puente sin cambios. Version experimental."
+          fi
+          gh release upload "$TAG" installers/*.exe installers/*.dmg --clobber

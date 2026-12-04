@@ -1,0 +1,88 @@
+name: Compilar macOS experimental
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publicar actualización de desarrollo
+        type: boolean
+        default: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Recuperar descargas Homebrew
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: brew-downloads-${{ matrix.runner }}-${{ hashFiles('.github/workflows/macos.yml') }}
+          restore-keys: |
+            brew-downloads-${{ matrix.runner }}-
+      - name: Dependencias
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+          for pkg in portaudio lame; do
+            brew list --versions "$pkg" >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install "$pkg" || exit 1
+          done
+          python -m compileall -q .
+          python -c "import numpy as np; from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder; e=RemoteOpusEncoder(); d=RemoteOpusDecoder(); blocks=[b for i in range(10) for p in e.encode(np.zeros((960,2),dtype=np.float32)) for b in d.decode(p)]; assert blocks and all(b.ndim == 2 and b.shape[1] == 2 and np.isfinite(b).all() for b in blocks)"
+      - name: Compilar mezclador nativo
+        run: |
+          cmake -S native_audio -B native-audio-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+          cmake --build native-audio-build --config Release
+          cp native-audio-build/libsrb_audio.dylib .
+          python -m unittest discover -s native_audio -p 'test_*.py' -v
+      - name: Compilar aplicación
+        run: |
+          python -c 'import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit' "$(brew --prefix lame)/lib/libmp3lame.dylib"
+          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --add-binary "libsrb_audio.dylib:." --collect-all av --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
+          APP=dist/ServiciosRadioBroadcaster.app
+          /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
+          find "$APP" -name "libmp3lame*.dylib" | grep -q .
+          cp "$(brew --prefix lame)/COPYING" "$APP/Contents/Resources/LAME-LICENSE.txt"
+          VERSION="1.70.${{ github.run_number }}"
+          if [[ "${{ github.ref_name }}" =~ ^desarrollo-([0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}.${{ github.run_number }}-dev"
+          elif [[ "${{ github.ref_name }}" == desarrollo-* ]]; then
+            VERSION="$VERSION-dev"
+          fi
+          printf '%s\n' "$VERSION" > "$APP/Contents/MacOS/version.txt"
+          git log -n 100 --no-merges --date=short --format="%ad - %s" > "$APP/Contents/MacOS/historial_cambios.txt"
+          codesign --force --deep --sign - "$APP"
+      - name: Crear DMG
+        run: |
+          mkdir -p dmg-root
+          ditto dist/ServiciosRadioBroadcaster.app dmg-root/ServiciosRadioBroadcaster.app
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "Servicios Radio Broadcaster" -srcfolder dmg-root -ov -format UDZO "ServiciosRadioBroadcaster-macOS-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioBroadcaster-macOS-${{ matrix.arch }}
+          path: '*.dmg'
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publicar DMG de desarrollo
+        if: inputs.publish && startsWith(github.ref, 'refs/heads/desarrollo-')
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          VERSION="$(cat dist/ServiciosRadioBroadcaster.app/Contents/MacOS/version.txt)"
+          REPO=rubenwilson1/ServiciosRadioBroadcaster-Updates
+          TAG="v$VERSION"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "Servicios Radio Broadcaster $TAG" --notes "Versión de desarrollo." --prerelease --latest=false || gh release view "$TAG" --repo "$REPO"
+          fi
+          gh release upload "$TAG" "ServiciosRadioBroadcaster-macOS-${{ matrix.arch }}.dmg" --repo "$REPO" --clobber

@@ -1,0 +1,197 @@
+name: Compilar Windows x64
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publicar actualización oficial o de desarrollo'
+        type: boolean
+        default: false
+concurrency:
+  group: official-windows
+  cancel-in-progress: false
+jobs:
+  programme-regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verificar reproducción y cola
+        run: python -m unittest discover -s tests -p test_programme_routing.py -v
+  build:
+    needs: programme-regression
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Dependencias
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Compilar mezclador nativo x64
+        shell: pwsh
+        run: |
+          cmake -S native_audio -B native-audio-build -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build native-audio-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
+          Copy-Item native-audio-build/Release/srb_audio.dll .
+          python -m unittest discover -s native_audio -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Pruebas audio nativo' }
+      - name: Compilar
+        run: |
+          python -m compileall -q .
+          if ($LASTEXITCODE -ne 0) { throw 'Error de sintaxis Python' }
+          python -c "import numpy as np; from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder; e=RemoteOpusEncoder(); d=RemoteOpusDecoder(); blocks=[b for i in range(10) for p in e.encode(np.zeros((960,2),dtype=np.float32)) for b in d.decode(p)]; assert blocks and all(b.ndim == 2 and b.shape[1] == 2 and np.isfinite(b).all() for b in blocks)"
+          python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
+      - name: Recuperar LAME verificado
+        id: lame-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: lame-cache
+          key: lame-hip-mingw64-v1
+      - name: Preparar MSYS2 para LAME
+        if: steps.lame-cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-lame mingw-w64-x86_64-binutils
+      - name: Incorporar LAME HIP x64
+        if: steps.lame-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          dest=lame-cache
+          mkdir -p "$dest"
+          cp /mingw64/bin/libmp3lame-0.dll "$dest/libmp3lame.dll"
+          declare -A seen
+          copy_deps() {
+            local f="$1" dep
+            while IFS= read -r dep; do
+              if [ -f "/mingw64/bin/$dep" ] && [ -z "${seen[$dep]:-}" ]; then
+                seen[$dep]=1
+                cp "/mingw64/bin/$dep" "$dest/"
+                copy_deps "/mingw64/bin/$dep"
+              fi
+            done < <(objdump -p "$f" | awk '/DLL Name:/ {print $3}')
+          }
+          copy_deps /mingw64/bin/libmp3lame-0.dll
+          mkdir -p "$dest/LAME-licenses"
+          for pkg in mingw-w64-x86_64-lame mingw-w64-x86_64-mpg123 mingw-w64-x86_64-libgcc mingw-w64-x86_64-libwinpthread mingw-w64-x86_64-libiconv mingw-w64-x86_64-libstdc++; do
+            while IFS= read -r f; do
+              if [ -f "$f" ]; then
+                mkdir -p "$dest/LAME-licenses/$pkg"
+                cp "$f" "$dest/LAME-licenses/$pkg/"
+              fi
+            done < <(pacman -Qlq "$pkg" | grep -Ei '/(licenses?/|[^/]*(COPYING|LICENSE|COPYRIGHT)[^/]*$)' || true)
+          done
+          if ! find "$dest/LAME-licenses/mingw-w64-x86_64-lame" -type f -print -quit 2>/dev/null | grep -q .; then
+            curl -fL https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt -o "$dest/LAME-licenses/LGPL-2.1.txt"
+            pacman -Qi mingw-w64-x86_64-lame > "$dest/LAME-licenses/LAME-package.txt"
+          fi
+      - name: Copiar LAME al paquete
+        shell: pwsh
+        run: Copy-Item lame-cache/* dist/ServiciosRadioBroadcaster/ -Recurse -Force
+      - name: Comprobar LAME HIP x64
+        shell: pwsh
+        run: |
+          python -c "import ctypes,os; p=os.path.abspath('dist/ServiciosRadioBroadcaster'); d=os.add_dll_directory(p); l=ctypes.CDLL(os.path.join(p,'libmp3lame.dll')); l.hip_decode_init.restype=ctypes.c_void_p; l.hip_decode_exit.argtypes=[ctypes.c_void_p]; l.hip_decode1_headers; h=l.hip_decode_init(); assert h; l.hip_decode_exit(h)"
+          if ($LASTEXITCODE -ne 0) { throw 'LAME HIP incompatible' }
+      - name: Guardar LAME verificado
+        if: steps.lame-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: lame-cache
+          key: lame-hip-mingw64-v1
+      - name: Recuperar cliente ACME lego
+        uses: actions/cache@v4
+        with:
+          path: lego-cache
+          key: lego-windows-x64-v1
+      - name: Incorporar cliente ACME lego
+        shell: pwsh
+        run: |
+          if (!(Test-Path lego-cache/lego.exe)) {
+          $release = Invoke-RestMethod https://api.github.com/repos/go-acme/lego/releases/latest
+          $asset = $release.assets | Where-Object { $_.name -match 'windows_amd64\.zip$' } | Select-Object -First 1
+          if (!$asset) { throw "No se encontró el paquete oficial Windows x64 de lego" }
+          Invoke-WebRequest $asset.browser_download_url -OutFile lego.zip
+          if ($asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
+            if ((Get-FileHash lego.zip -Algorithm SHA256).Hash -ne $Matches[1]) { throw "SHA256 incorrecto" }
+          }
+          Expand-Archive lego.zip -DestinationPath lego-dist -Force
+          $lego = Get-ChildItem lego-dist -Recurse -Filter lego.exe | Select-Object -First 1
+          if (!$lego) { throw "No se encontró lego.exe" }
+          New-Item -ItemType Directory -Force lego-cache | Out-Null
+          Copy-Item $lego.FullName lego-cache/lego.exe
+          }
+          Copy-Item lego-cache/lego.exe dist/ServiciosRadioBroadcaster/lego.exe
+          & dist/ServiciosRadioBroadcaster/lego.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Cliente ACME inválido" }
+      - name: Generar historial de cambios
+        shell: pwsh
+        run: |
+          git log -n 100 --no-merges --date=short --format="%ad - %s" | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/historial_cambios.txt
+      - name: Registrar versión
+        shell: pwsh
+        run: |
+          $version = '1.70.${{ github.run_number }}'
+          if ('${{ github.ref_name }}' -match '^desarrollo-(\d+\.\d+)$') { $version = "$($Matches[1]).${{ github.run_number }}-dev" }
+          elseif ('${{ github.ref_name }}' -like 'desarrollo-*') { $version += '-dev' }
+          Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
+          "SRB_VERSION=$version" >> $env:GITHUB_ENV
+          @{version=$version; branch="${{ github.ref_name }}"; commit="${{ github.sha }}"} | ConvertTo-Json | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/build_info.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioBroadcaster-Windows-x64
+          path: dist/ServiciosRadioBroadcaster/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Crear instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup no encontrado' }
+          $setupName = "ServiciosRadioBroadcaster_Setup"
+          if ($env:SRB_VERSION -like "*-dev") { $setupName += "_DEV" }
+          & $iscc "/DAppVersion=$env:SRB_VERSION" "/DSetupName=$setupName" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Error creando instalador' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioBroadcaster-Setup
+          path: installer-output/*.exe
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publicar instalador
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          $version = "v$env:SRB_VERSION"
+          $file = "installer-output/ServiciosRadioBroadcaster_Setup.exe"
+          gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version" --notes "Nueva compilación de Windows." --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización' }
+
+      - name: Publicar instalador de desarrollo
+        if: startsWith(github.ref, 'refs/heads/desarrollo-')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          $version = "v$env:SRB_VERSION"
+          $file = "installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe"
+          gh release view $version --repo rubenwilson1/ServiciosRadioBroadcaster-Updates 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --clobber
+          } else {
+            gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version (experimental)" --notes "Versión experimental para usuarios avanzados." --prerelease --latest=false
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización de desarrollo' }
