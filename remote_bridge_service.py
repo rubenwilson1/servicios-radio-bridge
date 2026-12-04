@@ -1,4 +1,4 @@
-"""Windows SCM host for Servicios Radio Bridge."""
+"""Servicios Radio Bridge: servicio de Windows (SCM) o proceso de Linux (systemd, ver remote_bridge_linux.py)."""
 import asyncio
 import json
 import logging
@@ -7,27 +7,37 @@ import os
 from pathlib import Path
 import ssl
 import threading
-import win32service
-import win32serviceutil
-import servicemanager
+try:
+    import win32service
+    import win32serviceutil
+    import servicemanager
+    _SERVICE_BASE = win32serviceutil.ServiceFramework
+except ImportError:  # Linux: sin pywin32
+    win32service = win32serviceutil = servicemanager = None
+    _SERVICE_BASE = object
 from remote_bridge import Bridge
 from remote_bridge_credentials import Credentials
 
-ROOT = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ServiciosRadioBridge"
+if os.environ.get("SRB_STATE_DIR"):
+    ROOT = Path(os.environ["SRB_STATE_DIR"])
+else:
+    ROOT = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ServiciosRadioBridge"
 
-class RadioBridgeService(win32serviceutil.ServiceFramework):
+class RadioBridgeService(_SERVICE_BASE):
     _svc_name_ = "ServiciosRadioBridge"
     _svc_display_name_ = "Servicios Radio Bridge"
     _svc_description_ = "Transporte cifrado de audio remoto entre emisoras."
 
-    def __init__(self, args):
-        super().__init__(args)
+    def __init__(self, args=None):
+        if _SERVICE_BASE is not object:
+            super().__init__(args)
         self.stopping = threading.Event()
         self.loop = None
         self.stop_async = None
 
     def SvcStop(self):
-        self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+        if win32service:
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         self.stopping.set()
         if self.loop and self.stop_async:
             try:
@@ -124,17 +134,22 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
     def SvcDoRun(self):
         try:
             ROOT.mkdir(parents=True, exist_ok=True)
-            logging.basicConfig(level=logging.INFO, handlers=[RotatingFileHandler(
-                ROOT / "error.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")],
+            handlers = [RotatingFileHandler(ROOT / "error.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")]
+            if not win32service:
+                handlers.append(logging.StreamHandler())
+            logging.basicConfig(level=logging.INFO, handlers=handlers,
                 format="%(asctime)s %(levelname)s %(message)s", force=True)
             asyncio.run(self.serve())
         except Exception:
             logging.exception("Fallo del servicio puente")
-            servicemanager.LogErrorMsg("Servicios Radio Bridge: fallo del servicio")
+            if servicemanager:
+                servicemanager.LogErrorMsg("Servicios Radio Bridge: fallo del servicio")
             raise
 
 if __name__ == "__main__":
     import sys
+    if win32service is None:
+        raise SystemExit("En Linux usa: python -m remote_bridge_linux")
     if len(sys.argv) == 1:
         servicemanager.Initialize()
         servicemanager.PrepareToHostSingle(RadioBridgeService)
