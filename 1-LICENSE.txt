@@ -1,0 +1,8 @@
+Servicios Radio Broadcaster
+Copyright (c) 2026 Servicios de Radio.
+Todos los derechos reservados.
+
+Este software y su código fuente son propiedad de su titular. No se concede
+permiso para copiar, modificar, distribuir, sublicenciar ni usar este código,
+total o parcialmente, sin autorización expresa y por escrito del titular.
+El acceso público a este repositorio no otorga ninguna licencia.
