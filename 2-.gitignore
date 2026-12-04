@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+*.so
+*.dylib
+*.dll
+*.exe
+build/
+dist/
+installer-output/
+*-build/
+.venv/
