@@ -1,0 +1,2 @@
+# /etc/sudoers.d/srbridge  (instalar con: visudo -cf archivo && cp archivo /etc/sudoers.d/srbridge; chmod 440)
+srbridge ALL=(root) NOPASSWD: /usr/bin/systemctl restart serviciosradiobridge, /usr/bin/systemctl start serviciosradiobridge, /usr/bin/systemctl stop serviciosradiobridge

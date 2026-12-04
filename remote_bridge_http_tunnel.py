@@ -2,6 +2,7 @@
 import socket
 import threading
 import time
+import remote_ip_block
 from remote_bridge_http_frames import TunnelFrames, CONTROL, AUDIO, read_exact
 from remote_bridge_http_protocol import USER
 from remote_bridge_http_sessions import OriginSession
@@ -24,6 +25,10 @@ def receive_origin(connection, secure, credentials, registry):
     if (not isinstance(username, str) or not USER.fullmatch(username)
             or username in (".", "..")
             or not credentials.authorize_distribution(username, password)):
+        try:
+            remote_ip_block.record_failure(connection.getpeername()[0])
+        except (OSError, AttributeError, IndexError):
+            pass
         frames.send_control({"op": "login_result", "status": 403})
         return
     def signature(entry):

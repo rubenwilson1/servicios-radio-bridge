@@ -5,6 +5,7 @@ import ssl
 import threading
 import time
 
+import remote_ip_block
 from remote_bridge_http_tls import detect_tls, TUNNEL_PREFACE
 
 log = logging.getLogger(__name__)
@@ -42,6 +43,9 @@ class DistributionListener:
                 if not self._stop.is_set():
                     log.exception("Distribution accept failed")
                 break
+            if remote_ip_block.is_blocked(address[0]):
+                connection.close()
+                continue
             worker = threading.Thread(target=self._serve, args=(connection, address), daemon=True)
             with self._lock:
                 self._clients.add(connection)

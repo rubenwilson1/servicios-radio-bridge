@@ -12,6 +12,7 @@ import socket
 import re
 import time
 import uuid
+import remote_ip_block
 
 LOG = logging.getLogger(__name__)
 
@@ -52,6 +53,10 @@ class Bridge:
         key = None
         entry = None
         paired = False
+        peer_ip = (writer.get_extra_info("peername") or ("",))[0]
+        if remote_ip_block.is_blocked(peer_ip):
+            writer.close()
+            return
         try:
             line = await asyncio.wait_for(reader.readline(), 10)
             request = json.loads(line)
@@ -59,6 +64,7 @@ class Bridge:
             if not isinstance(name, str) or not isinstance(password, str) or not self.authorize_user:
                 return
             if not await asyncio.to_thread(self.authorize_user, name, password):
+                remote_ip_block.record_failure(peer_ip)
                 return
             room, role = request["room"].encode("ascii"), request["role"].encode("ascii")
             if not re.fullmatch(rb"[A-Za-z0-9_-]{16,128}", room) or role not in (b"send", b"receive"):
