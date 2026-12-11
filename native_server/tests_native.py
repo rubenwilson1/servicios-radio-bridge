@@ -143,9 +143,7 @@ def test_bridge_pairing():
     assert read_line(receiver) == b"OK\n", "el receptor no recibió OK"
     payload = b"audio-de-prueba" * 100
     sender.sendall(payload)
-    got = b""
-    while len(got) < len(payload):
-        got += receiver.recv(len(payload) - len(got))
+    got = _recv_exact(receiver, len(payload))
     assert got == payload, "los bytes no llegaron intactos al receptor"
     back = b"comandos-del-receptor"
     receiver.sendall(back)
@@ -169,23 +167,21 @@ def test_bridge_bad_auth():
 
 
 def test_bridge_blocked_ip(root):
-    # Bloquea 127.0.0.1 como lo haría el sistema y comprueba que no se acepta.
+    # El puente rechaza la conexión de una IP bloqueada antes de negociar TLS.
     path = os.path.join(root, "blocked-ips.json")
-    write_json(path, [{"ip": "127.0.0.1", "reason": "prueba", "since": time.time(),
-                       "until": time.time() + 60}])
-    time.sleep(0.3)
-    sock = tls_socket(BRIDGE_PORT)
+    write_json(path, {"entries": [{"ip": "127.0.0.1", "reason": "prueba", "since": time.time(),
+                                   "until": time.time() + 60}]})
     try:
-        sock.settimeout(5)
-        sock.sendall(json.dumps({"user": "emisor", "password": PASSWORDS["emisor"],
-                                 "room": "SalaDePrueba-0123456789", "role": "send"}).encode() + b"\n")
-        data = sock.recv(16)
-        assert data == b"", "una IP bloqueada no debería poder usar el puente"
-    except (ConnectionResetError, ssl.SSLError, socket.timeout):
-        pass
+        try:
+            with tls_socket(BRIDGE_PORT):
+                raise AssertionError("una IP bloqueada no debería negociar TLS")
+        except (ConnectionResetError, ssl.SSLEOFError):
+            pass
     finally:
-        sock.close()
         os.unlink(path)
+    # Distingue un bloqueo de un servidor que haya dejado de responder.
+    with tls_socket(BRIDGE_PORT):
+        pass
 
 
 def send_frame(sock, kind, payload, name=b""):
