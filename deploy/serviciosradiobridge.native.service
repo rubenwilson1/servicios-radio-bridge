@@ -1,0 +1,24 @@
+[Unit]
+Description=Servicios Radio Bridge (puente de audio remoto, nativo)
+After=network-online.target
+Wants=network-online.target
+Before=serviciosradiopanel.service
+
+[Service]
+Type=simple
+User=srbridge
+Group=srbridge
+WorkingDirectory=/opt/serviciosradiobridge
+Environment=SRB_STATE_DIR=/var/lib/serviciosradiobridge
+ExecStart=/opt/serviciosradiobridge/srbbridge service
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/serviciosradiobridge
+# Puertos por encima de 1024 sin privilegios. Para el 443 añadir: AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
